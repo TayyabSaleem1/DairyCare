@@ -181,6 +181,384 @@ void main() {
     );
   });
 
+  test(
+    'animal bootstrap caches registry records, tombstones, and farm access',
+    () async {
+      const farm = '018f0000-0000-7000-8000-000000000020';
+      const shed = '018f0000-0000-7000-8000-000000000030';
+      const species = '018f0000-0000-7000-8000-000000000040';
+      const breed = '018f0000-0000-7000-8000-000000000050';
+      const group = '018f0000-0000-7000-8000-000000000060';
+      const animal = '018f0000-0000-7000-8000-000000000070';
+      final now = DateTime.now().toUtc().toIso8601String();
+      await SyncService(
+        database: database,
+        api: _api(
+          writeStatus: 201,
+          syncData: {
+            'organizations': <Object>[],
+            'farms': <Object>[],
+            'sheds': <Object>[],
+            'animal_species': [
+              {
+                'id': species,
+                'code': 'CATTLE',
+                'name': 'Cattle',
+                'is_active': true,
+                'updated_at': now,
+              },
+            ],
+            'animal_breeds': [
+              {
+                'id': breed,
+                'organization_id': organizationA,
+                'species_id': species,
+                'code': 'SAHIWAL',
+                'name': 'Sahiwal',
+                'is_active': true,
+                'version': 1,
+                'is_archived': false,
+                'updated_at': now,
+              },
+            ],
+            'animal_groups': [
+              {
+                'id': group,
+                'organization_id': organizationA,
+                'farm_id': farm,
+                'default_shed_id': shed,
+                'code': 'MAIN-HERD',
+                'name': 'Main Herd',
+                'is_active': true,
+                'version': 1,
+                'is_archived': false,
+                'updated_at': now,
+              },
+            ],
+            'animals': [
+              {
+                'id': animal,
+                'organization_id': organizationA,
+                'animal_number': 'AN-000001',
+                'species_id': species,
+                'species_name': 'Cattle',
+                'breed_id': breed,
+                'breed_name': 'Sahiwal',
+                'sex': 'female',
+                'life_stage': 'adult',
+                'current_farm_id': farm,
+                'current_farm_name': 'North Farm',
+                'current_shed_id': shed,
+                'current_shed_name': 'Main Shed',
+                'current_animal_group_id': group,
+                'current_animal_group_name': 'Main Herd',
+                'origin': 'born_on_farm',
+                'operational_status': 'active',
+                'version': 2,
+                'is_archived': true,
+                'updated_at': now,
+              },
+            ],
+            'authorized_farm_ids': [farm],
+            'next_cursor': 'animal-cursor',
+          },
+        ),
+      ).synchronize(organizationId: organizationA);
+
+      expect(
+        await database.select(database.localAnimalSpecies).get(),
+        hasLength(1),
+      );
+      expect(
+        await database.select(database.localAnimalBreeds).get(),
+        hasLength(1),
+      );
+      expect(
+        await database.select(database.localAnimalGroups).get(),
+        hasLength(1),
+      );
+      final cachedAnimal = await database
+          .select(database.localAnimals)
+          .getSingle();
+      expect(cachedAnimal.isArchived, isTrue);
+      expect(cachedAnimal.isAccessible, isTrue);
+
+      await SyncService(
+        database: database,
+        api: _api(
+          writeStatus: 201,
+          syncData: {
+            'organizations': <Object>[],
+            'farms': <Object>[],
+            'sheds': <Object>[],
+            'animal_species': <Object>[],
+            'animal_breeds': <Object>[],
+            'animal_groups': <Object>[],
+            'animals': <Object>[],
+            'authorized_farm_ids': <String>[],
+            'next_cursor': 'access-revoked',
+          },
+        ),
+      ).synchronize(organizationId: organizationA);
+
+      expect(
+        (await database.select(database.localAnimals).getSingle()).isAccessible,
+        isFalse,
+      );
+      expect(
+        (await database.select(database.localAnimalGroups).getSingle())
+            .isAccessible,
+        isFalse,
+      );
+    },
+  );
+
+  test(
+    'movement sync upserts status changes and removes revoked farm access',
+    () async {
+      const sourceFarm = '018f0000-0000-7000-8000-000000000020';
+      const destinationFarm = '018f0000-0000-7000-8000-000000000021';
+      const animal = '018f0000-0000-7000-8000-000000000070';
+      const movement = '018f0000-0000-7000-8000-000000000080';
+      final now = DateTime.now().toUtc().toIso8601String();
+      Map<String, Object?> movementData(String status, int version) => {
+        'id': movement,
+        'organization_id': organizationA,
+        'animal_id': animal,
+        'animal_number': 'AN-000001',
+        'source_farm_id': sourceFarm,
+        'source_farm_name': 'North Farm',
+        'source_shed_id': 'source-shed',
+        'source_shed_name': 'Main Shed',
+        'destination_farm_id': destinationFarm,
+        'destination_farm_name': 'South Farm',
+        'destination_shed_id': 'destination-shed',
+        'destination_shed_name': 'Receiving Shed',
+        'requested_effective_at': now,
+        'actual_effective_at': status == 'approved' ? now : null,
+        'reason': 'Routine relocation',
+        'status': status,
+        'approval_required': true,
+        'requested_by': 'requester',
+        'requested_by_name': 'Bilal Ahmed',
+        'version': version,
+        'updated_at': now,
+      };
+
+      await SyncService(
+        database: database,
+        api: _api(
+          writeStatus: 201,
+          syncData: {
+            'organizations': <Object>[],
+            'farms': <Object>[],
+            'sheds': <Object>[],
+            'animal_movements': [movementData('pending', 1)],
+            'animal_movements_authorized': true,
+            'authorized_farm_ids': [sourceFarm, destinationFarm],
+            'next_cursor': 'movement-pending',
+          },
+        ),
+      ).synchronize(organizationId: organizationA);
+
+      var cached = await database
+          .select(database.localAnimalMovements)
+          .getSingle();
+      expect(cached.status, 'pending');
+      expect(cached.isAccessible, isTrue);
+
+      await SyncService(
+        database: database,
+        api: _api(
+          writeStatus: 201,
+          syncData: {
+            'organizations': <Object>[],
+            'farms': <Object>[],
+            'sheds': <Object>[],
+            'animal_movements': [movementData('approved', 2)],
+            'animal_movements_authorized': true,
+            'authorized_farm_ids': [sourceFarm, destinationFarm],
+            'next_cursor': 'movement-approved',
+          },
+        ),
+      ).synchronize(organizationId: organizationA);
+      cached = await database.select(database.localAnimalMovements).getSingle();
+      expect(cached.status, 'approved');
+      expect(cached.version, 2);
+
+      await SyncService(
+        database: database,
+        api: _api(
+          writeStatus: 201,
+          syncData: {
+            'organizations': <Object>[],
+            'farms': <Object>[],
+            'sheds': <Object>[],
+            'animal_movements': <Object>[],
+            'animal_movements_authorized': true,
+            'authorized_farm_ids': [destinationFarm],
+            'next_cursor': 'movement-revoked',
+          },
+        ),
+      ).synchronize(organizationId: organizationA);
+      expect(
+        (await database.select(database.localAnimalMovements).getSingle())
+            .isAccessible,
+        isFalse,
+      );
+    },
+  );
+
+  test(
+    'weight corrections and status changes upsert then conceal permission removal',
+    () async {
+      const farm = '018f0000-0000-7000-8000-000000000020';
+      const animal = '018f0000-0000-7000-8000-000000000070';
+      const weight = '018f0000-0000-7000-8000-000000000090';
+      const correction = '018f0000-0000-7000-8000-000000000091';
+      const status = '018f0000-0000-7000-8000-000000000092';
+      final now = DateTime.now().toUtc().toIso8601String();
+      Map<String, Object?> weightData({
+        required String id,
+        bool superseded = false,
+        String? supersedes,
+        String? supersededBy,
+      }) => {
+        'id': id,
+        'organization_id': organizationA,
+        'farm_id': farm,
+        'farm_name': 'North Farm',
+        'animal_id': animal,
+        'animal_number': 'AN-000001',
+        'entered_value': id == correction ? '501.000000' : '500.000000',
+        'entered_unit': 'kg',
+        'normalized_kg': id == correction ? '501.000000' : '500.000000',
+        'observed_at': now,
+        'source': 'scale',
+        'recorded_by': 'owner',
+        'recorded_by_name': 'Ayesha Khan',
+        'supersedes_weight_id': supersedes,
+        'superseded_by_weight_id': supersededBy,
+        'correction_reason': supersedes == null ? null : 'Paper log checked.',
+        'is_superseded': superseded,
+        'updated_at': now,
+      };
+      Map<String, Object?> statusData(int sequence, String newStatus) => {
+        'id': sequence == 1 ? status : '${status}1',
+        'organization_id': organizationA,
+        'farm_id': farm,
+        'farm_name': 'North Farm',
+        'animal_id': animal,
+        'animal_number': 'AN-000001',
+        'previous_status': sequence == 1 ? 'active' : 'inactive',
+        'new_status': newStatus,
+        'effective_at': now,
+        'reason': 'Status sync test.',
+        'changed_by': 'owner',
+        'changed_by_name': 'Ayesha Khan',
+        'sequence': sequence,
+        'updated_at': now,
+      };
+
+      await SyncService(
+        database: database,
+        api: _api(
+          writeStatus: 201,
+          syncData: {
+            'organizations': <Object>[],
+            'farms': <Object>[],
+            'sheds': <Object>[],
+            'animal_weights': [weightData(id: weight)],
+            'animal_weights_authorized': true,
+            'animal_status_changes': [statusData(1, 'inactive')],
+            'animal_status_changes_authorized': true,
+            'authorized_farm_ids': [farm],
+            'next_cursor': 'measurement-one',
+          },
+        ),
+      ).synchronize(organizationId: organizationA);
+
+      expect(
+        (await database.select(database.localAnimalWeights).getSingle())
+            .isAccessible,
+        isTrue,
+      );
+      expect(
+        (await database.select(database.localAnimalStatusChanges).getSingle())
+            .newStatus,
+        'inactive',
+      );
+
+      await SyncService(
+        database: database,
+        api: _api(
+          writeStatus: 201,
+          syncData: {
+            'organizations': <Object>[],
+            'farms': <Object>[],
+            'sheds': <Object>[],
+            'animal_weights': [
+              weightData(
+                id: weight,
+                superseded: true,
+                supersededBy: correction,
+              ),
+              weightData(id: correction, supersedes: weight),
+            ],
+            'animal_weights_authorized': true,
+            'animal_status_changes': [statusData(2, 'active')],
+            'animal_status_changes_authorized': true,
+            'authorized_farm_ids': [farm],
+            'next_cursor': 'measurement-two',
+          },
+        ),
+      ).synchronize(organizationId: organizationA);
+
+      final weights = await database.select(database.localAnimalWeights).get();
+      expect(weights, hasLength(2));
+      expect(
+        weights.firstWhere((row) => row.id == weight).isSuperseded,
+        isTrue,
+      );
+      expect(
+        (await database.select(database.localAnimalStatusChanges).get()).map(
+          (row) => row.sequence,
+        ),
+        containsAll([1, 2]),
+      );
+
+      await SyncService(
+        database: database,
+        api: _api(
+          writeStatus: 201,
+          syncData: {
+            'organizations': <Object>[],
+            'farms': <Object>[],
+            'sheds': <Object>[],
+            'animal_weights': <Object>[],
+            'animal_weights_authorized': false,
+            'animal_status_changes': <Object>[],
+            'animal_status_changes_authorized': false,
+            'authorized_farm_ids': [farm],
+            'next_cursor': 'measurement-revoked',
+          },
+        ),
+      ).synchronize(organizationId: organizationA);
+      expect(
+        (await database.select(database.localAnimalWeights).get()).every(
+          (row) => !row.isAccessible,
+        ),
+        isTrue,
+      );
+      expect(
+        (await database.select(database.localAnimalStatusChanges).get()).every(
+          (row) => !row.isAccessible,
+        ),
+        isTrue,
+      );
+    },
+  );
+
   test('stored cursor selects incremental endpoint on the next pull', () async {
     final requests = <RequestOptions>[];
     final service = SyncService(

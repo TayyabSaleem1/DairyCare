@@ -1,12 +1,33 @@
 # Project Architecture
 
-Status: Phase 0 proposal with Phase 1.1 status note, 2026-07-22. Architecture sections remain guidance unless explicitly marked implemented.
+Status: Phase 0 proposal updated through owner/family onboarding, inventory
+core/glass appearance, Phase 3A daily milk, and implemented Phase 7A
+workforce/PKR finance, 2026-07-30. Later-domain sections remain guidance unless
+explicitly marked implemented.
 
 ## Repository baseline
 
-The original Phase 0 inspection found only `AGENTS.md` and the master specification. That statement is historical. The current repository is initialized and contains the Phase 1/1.1 Flutter client, Laravel API, Drift/Laravel schemas, tests, documentation, and CI workflow. MySQL remains the production authority but has not been executed locally because no approved server/runtime is available.
+The original Phase 0 inspection found only `AGENTS.md` and the master
+specification. That statement is historical. The current repository contains
+the Phase 1 foundation/hardening, verified MySQL 8.4 environment, Phase 2 animal
+registry/movement/measurement workflows, one-farm owner/family onboarding, and
+medicine/semen/feed inventory core across Flutter, Laravel, Drift, migrations,
+tests, documentation, and CI.
 
-The only observed defect is text mojibake in the supplied Markdown when rendered by the current shell (for example smart punctuation and tree glyphs). Content remains readable; source files were not altered.
+The modular monolith keeps `app/Domain/AnimalRegistry`,
+`app/Domain/AnimalMovements`, `app/Domain/AnimalWeights`,
+`app/Domain/AnimalStatuses`, `app/Domain/OwnerAccounts`, and
+`app/Domain/Inventory` separate, with `app/Domain/MilkProduction` owning daily
+milk slots and immutable entry revisions, `app/Domain/Workforce` owning
+employees/loans/payroll, and `app/Domain/Finance` owning journal posting.
+Registry owns identity/current
+projections; movement and measurement actions own append
+histories/projection updates; Inventory owns item/batch/movement stock rules.
+Flutter separates account, animal, inventory, and milk features. Milk creation
+supports an atomic Drift/outbox offline path; milk correction, inventory,
+workforce, finance, and animal mutations remain online-only. No health,
+breeding, attendance, statutory-payroll, or purchasing domain has been
+initialized.
 
 ## Recommended topology
 
@@ -89,7 +110,7 @@ apps/api/
   routes/api.php
   database/{migrations,factories,seeders}/
   tests/{Feature,Unit}/
-  openapi/
+  openapi.yaml
 ```
 
 Controllers remain thin: request validation -> action/query -> API resource. Multi-record state transitions execute in database transactions. Models are never serialized directly. Domain events trigger after commit where consumers depend on committed data.

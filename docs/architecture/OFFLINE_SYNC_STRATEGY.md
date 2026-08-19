@@ -4,6 +4,8 @@
 
 Offline support is selective. Phase 1 establishes infrastructure; each later feature explicitly declares read cache, offline create/update, and attachment behavior. Server validation, authorization, canonical totals, and workflow state remain authoritative. Connectivity status is only a hint; actual request success determines online state.
 
+Phase 2A explicitly adds read caching—but not offline mutation—for animal species, breeds, farm groups, and animals. Phase 2B adds authorized movement-history read caching and status updates, while movement requests and decisions remain online-only.
+
 ## Local Drift model
 
 - Cached domain tables contain UUID, organization/farm scope, server version, server timestamps, cache timestamp, and tombstone marker.
@@ -25,11 +27,47 @@ Offline support is selective. Phase 1 establishes infrastructure; each later fea
 
 Phase 1.1 implements organization-filtered due-operation selection, dependency blocking, conflict persistence, safe error codes, terminal-versus-retryable classification, authorized-farm reconciliation, and a two-second overlapping versioned cursor. Repeated overlap rows are safe because reference records are upserted transactionally.
 
+Phase 2A extends the same bootstrap/incremental response with `animal_species`, `animal_breeds`, `animal_groups`, and `animals`. Drift schema version 2 stores server UUID/version/update marker, archive state, cache time, organization/farm scope, locally searchable identifiers, and an accessibility flag. Archive rows are applied as tombstones. If `authorized_farm_ids` removes a farm, cached groups/animals from that farm are immediately excluded from reads.
+
+Phase 2B extends the response with `animal_movements`. Drift schema version 3 stores immutable source/destination snapshots, decision/status fields, server version/timestamp, cache time, and accessibility. Repeated bootstrap/incremental rows upsert status transitions safely. Movement visibility requires the view permission and access to both source and destination farms; revoked permission or either farm grant marks the row inaccessible.
+
 ## Idempotency and retries
 
 Idempotency scope is organization + actor/device + key. Reusing a key with a different canonical request hash returns `409 IDEMPOTENCY_KEY_REUSED`; a completed identical request replays the stored status/body. In-progress duplicates return retry guidance. Retain records longer than the maximum offline/retry window.
 
 Retry only network failures, `408`, `425`, `429`, and transient `5xx`, using exponential backoff with full jitter, server `Retry-After`, an upper delay, and manual retry. Authentication pauses for renewal; validation/authorization failures become user-visible failed items and do not loop. Local data is never deleted because upload failed.
+
+Animal, breed, and group create/update/archive/restore plus every movement request/decision bypass the outbox and require an online API result. Phase 2C weight record/correction and status-change commands follow the same online-only rule. Clients still send UUIDv7 and a durable idempotency key so an uncertain online response can be retried without duplicating a committed command.
+
+The inventory core is also deliberately online-only. Inventory item creation
+and receipts send UUIDv7/idempotency data directly to the API; item metadata
+uses optimistic version. No inventory table, balance, or command is stored in
+Drift or the outbox. Offline inventory requires a separately approved cache,
+cursor/tombstone, command-dependency, conflict, and reconciliation design
+because a disconnected device must not assume its cached stock is current.
+
+Phase 3A milk creation is the first offline transactional farm workflow.
+Flutter writes pending milk rows and the bulk command into Drift in one
+transaction. UUIDv7 identifiers and the original idempotency key survive every
+retry. Server synchronization revalidates membership, farm, eligible animal,
+unique animal/date/session slot, and quantities. Current revisions are pulled
+into the local cache; revoked permission or farm access marks rows
+inaccessible. Milk correction remains online-only until a correction-conflict
+review workflow is approved.
+
+Drift schema version 5 caches authorized `animal_weights`,
+`animal_status_changes`, current milk revisions, and the current animal
+latest-weight projection. Bootstrap/incremental payloads carry separate
+authorization flags. Upserts are UUID-based; correction rows update
+supersession links, and latest selection excludes superseded rows. Farm or
+permission revocation makes stale cached rows inaccessible.
+
+Phase 7A workforce and finance are online-only. Employee profile changes, loan
+disbursement, payroll generation/approval/payment, and income/expense posting
+must revalidate permission, active-farm scope, open payroll state, outstanding
+loan balance, and balanced journal lines inside the authoritative MySQL
+transaction. No sensitive employee or financial table was added to Drift, and
+no financial command enters the outbox in this phase.
 
 ## Conflict policy
 

@@ -3,9 +3,9 @@
 ## General
 
 - Base path `/api/v1`; HTTPS only outside local development; JSON UTF-8.
-- Resource URLs use plural kebab-case nouns. Commands that represent controlled transitions use explicit subresources/actions, e.g. `POST /animals/{uuid}/movement-requests` or `/sales/{uuid}/confirm`.
+- Resource URLs use plural kebab-case nouns. Commands that represent controlled transitions use explicit subresources/actions, e.g. the implemented `POST /animals/{uuid}/movements` and `POST /animal-movements/{uuid}/approve`, or a future `/sales/{uuid}/confirm`.
 - UUIDs are canonical strings. Timestamps are RFC 3339 UTC. Decimal quantities/money are JSON strings with unit/currency to avoid floating-point loss.
-- Clients send `Accept: application/json`, `X-Request-ID` (or server creates one), and `Idempotency-Key` for offline/important commands. Optimistic writes send `If-Match` or `base_version` consistently.
+- Clients send `Accept: application/json`, `X-Request-ID` (or server creates one), and `Idempotency-Key` for offline/important commands. Implemented registry and movement decisions send integer `version` in the JSON body; stale writes return `412 STALE_VERSION`. A future header-based convention must not be mixed into those endpoints without a versioned contract change.
 
 ## Success envelope
 
@@ -16,7 +16,13 @@
 }
 ```
 
-Collections add `meta.pagination` with opaque cursor, `has_more`, and page size. Prefer cursor pagination for changing/high-volume data; page-number pagination is allowed for stable administrative reports. `links` may expose next/previous URLs. Creation returns `201`; accepted background work `202`. Permanent deletion without a body may return `204`; archive operations use `DELETE` and return `200` with explicit committed archive state for offline confirmation.
+Collections add `meta.pagination`. Registry and movement-history lists use bounded page-number metadata (`current_page`, `last_page`, `page_size`, `total`); sync continues to use opaque cursors. Prefer cursor pagination for changing/high-volume data. Creation returns `201`; accepted background work `202`. Permanent deletion without a body may return `204`; archive operations use `DELETE` and return `200` with explicit committed archive state for confirmation.
+
+Authenticated file-download successes are the deliberate envelope exception:
+they return raw bytes, an allowlisted content type, `Content-Disposition`,
+`X-Content-Type-Options: nosniff`, and private no-store caching. Validation,
+authentication, authorization, and other download failures still use the
+standard JSON error envelope.
 
 ## Error envelope
 
@@ -41,6 +47,19 @@ Allowlisted `filter[field]`, `sort=field,-field`, `include=...`, `fields[type]=.
 ## Contract and lifecycle
 
 Request classes validate shape; actions validate domain state; policies authorize; resources control output. OpenAPI is updated with every endpoint and used for contract tests. Additive compatible fields stay in v1; breaking semantic/schema changes require a new API version and published deprecation window. Never serialize Eloquent models directly.
+
+Phase 2A adds species, breed, group, and animal endpoints; Phase 2B adds six movement operations; Phase 2C adds six weight/status operations, all documented in `apps/api/openapi.yaml`. Animal and history-list search/filter/sort input is allowlisted and bounded. Cross-tenant or unauthorized-farm entity UUIDs use concealed `404`. Movement/weight/status state conflicts use stable `409` codes; stale versioned commands use `412`.
+
+Weight decimals are JSON strings at up to six entered decimal places and six normalized kilogram places. Weight corrections and status changes are explicit POST commands rather than general PATCH routes because their histories are immutable. Initial animal creation accepts operational status; ordinary profile update does not.
+
+The inventory implementation adds nine operations for medicine, semen, and feed. Stock
+quantities and values remain decimal strings. Item `PATCH` accepts metadata and
+`version`, never stock. Opening stock is part of idempotent item creation;
+later receipts are explicit idempotent POST commands that append stock
+movements. Versioned delete soft-archives only zero-stock items; it never
+removes batch or movement history. PDF/XLSX exports accept bounded item UUIDs
+and inclusive farm-timezone movement dates and are separately authorized and
+audited. Unauthorized tenant/farm/item UUIDs use concealed `404`.
 
 ## Sync conventions
 
